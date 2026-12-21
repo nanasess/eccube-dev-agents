@@ -1,7 +1,7 @@
 {
   "name": "eccube-dev-agents",
   "description": "Git workflow automation, GitHub review management, and CI log analysis toolkit for development projects",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "author": {
     "name": "nanasess"
   },

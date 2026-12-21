@@ -56,12 +56,17 @@ discover_repos() {
 QUERY='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
   url title isDraft mergeable mergeStateStatus reviewDecision baseRefName
   labels(first:30){nodes{name}}
-  reviews(last:100){nodes{author{__typename login} state submittedAt}}
+  reviews(last:100){nodes{author{__typename login} state submittedAt body url}}
   reviewRequests(first:50){nodes{requestedReviewer{... on User{login}}}}
-  comments(last:30){nodes{author{__typename login} createdAt body url}}
-  reviewThreads(first:100){nodes{isResolved comments(last:1){nodes{author{__typename login} createdAt url}}}}
+  comments(last:50){nodes{author{__typename login} createdAt body url}}
+  reviewThreads(first:100){nodes{isResolved isOutdated
+    comments(first:50){nodes{author{__typename login} createdAt url}}
+    lastComment: comments(last:1){nodes{body}}}}
   commits(last:1){nodes{commit{oid status{contexts{context state createdAt targetUrl}}}}}
 }}}'
+
+# bot (CodeRabbit など) が自分の返信を受けて、指摘を解決扱いにしないと述べた文言
+BOT_KEEP_OPEN='(解決扱いにしません|対応済みにはしません|未解決のまま|keep (this|the) (comment|thread|issue|finding) open|leav(e|ing) (this|it) (open|unresolved)|not (yet )?(be )?(marked|considered) (as )?resolved)'
 
 # CI の結果はまず statusCheckRollup (CheckRun + commit status) から読む。
 # fine-grained PAT など Checks 権限の無いトークンでは CheckRun が読めずエラーになるので、
@@ -143,9 +148,15 @@ for slug in "${repos[@]}"; do
       checks=$(checks_from_actions "$owner" "$repo" "$pr_json")
     fi
     jq -c --arg me "$ME" --argjson ignored "$IGNORED_CHECKS" --argjson all "$SHOW_ALL" \
-      --argjson checks "$checks" --arg ciSource "$ci_source" '
+      --argjson checks "$checks" --arg ciSource "$ci_source" --arg keepOpen "$BOT_KEEP_OPEN" '
       .data.repository.pullRequest as $p
-      | ($p.comments.nodes | map(select(.author.login == $me)) | map(.createdAt) | max // "") as $myLast
+      # 会話欄での自分の最後の発言 (会話欄のコメントと、本文のあるレビュー)
+      | ([($p.comments.nodes[] | select(.author.login == $me) | .createdAt),
+          ($p.reviews.nodes[] | select(.author.login == $me and .body != "") | .submittedAt)]
+         | max // "") as $myLast
+      # 他人の最後の承認。承認済み PR では、これより前に付いた指摘だけを返信の対象に残す
+      | ([$p.reviews.nodes[] | select(.author.login != $me and .state == "APPROVED") | .submittedAt]
+         | max) as $approvedAt
       # reviewDecision は必須レビュー未設定のリポジトリで null になるので、レビュー履歴からも判定する。
       # レビュアーごとに最新の APPROVED / CHANGES_REQUESTED / DISMISSED を採る (COMMENTED は状態を変えない)
       | ([$p.reviews.nodes[] | select(.author.login != $me)
@@ -165,14 +176,27 @@ for slug in "${repos[@]}"; do
       # 失敗チェック: 同名のものは最新の実行だけを見る
       | ([$checks[] | select(.name | IN($ignored[]) | not)]
          | group_by(.name) | map(max_by(.at)) | map(select(.ok | not)) | map("\(.name) \(.url)")) as $failed
-      # 未解決スレッドで最後の発言が自分以外の人間 (承認前のみ対象)
-      | ([$p.reviewThreads.nodes[] | select(.isResolved | not) | .comments.nodes[0]
-          | select(.author.login != $me and .author.__typename != "Bot") | .url]) as $threads
-      # 自分宛てメンションで、その後に自分がコメントしていないもの (承認状態に関係なく対象)
-      | ([$p.comments.nodes[]
-          | select(.author.__typename != "Bot" and .author.login != $me)
-          | select(.body | test("@" + $me + "\\b"))
-          | select(.createdAt > $myLast) | .url]) as $mentions
+      # 未解決のレビュースレッドで返信が必要なもの (bot のスレッドも含む)。
+      # 承認済み PR では、承認より前に付いたスレッドだけを残す
+      | ([$p.reviewThreads.nodes[] | select(.isResolved | not)
+          | .comments.nodes as $c | $c[-1] as $last
+          | select($decision != "APPROVED" or $approvedAt == null or $c[0].createdAt < $approvedAt)
+          # 最後の発言が自分以外の人間
+          | if ($last.author.login != $me and $last.author.__typename != "Bot") then $c[0].url
+          # 自分の返信が 1 つも無い (bot だけのスレッド。outdated は除く)
+            elif ($c | any(.author.login == $me) | not) and (.isOutdated | not) then $c[0].url
+          # 自分の返信に bot が「解決扱いにしない」と返している
+            elif $last.author.__typename == "Bot" and ((.lastComment.nodes[0].body // "") | test($keepOpen; "i")) then $last.url
+            else empty end]) as $threads
+      # 会話欄のコメントとレビュー本文で、自分の最後の発言より後に付いた他人 (人間) のもの。
+      # メンションの有無は問わない。本文の無いレビュー、LGTM だけのもの、1 行のスラッシュコマンド (/deploy 等) は除く
+      | ([($p.comments.nodes[] | {at: .createdAt, author, body, url}),
+          ($p.reviews.nodes[] | select(.state != "DISMISSED") | {at: .submittedAt, author, body, url})]
+         | map(select(.author.login != $me and .author.__typename != "Bot"))
+         | map(select(.body | test("\\S")))
+         | map(select(.body | test("^\\s*(LGTM|👍)[!.。！\\s]*$"; "i") | not))
+         | map(select(.body | test("^\\s*/[\\w-]+[^\\n]*\\s*$") | not))
+         | map(select(.at > $myLast)) | sort_by(.at) | map(.url)) as $remarks
       # PR の現状 (誰の対応待ちか・注意点)。--all での一覧表示用
       | ([
            (if $p.isDraft then "Draft" else empty end),
@@ -188,9 +212,9 @@ for slug in "${repos[@]}"; do
          actions: ([
            (if $p.mergeable == "CONFLICTING" then "コンフリクト解消" else empty end),
            (if $decision == "CHANGES_REQUESTED" then "変更要求への対応" else empty end),
-           (if $decision != "APPROVED" and ($threads | length) > 0 then "未返信のレビュースレッド: \($threads | join(" "))" else empty end),
+           (if ($threads | length) > 0 then "未返信のレビュースレッド: \($threads | join(" "))" else empty end),
            (if $decision != "APPROVED" and ($rerequest | length) > 0 then "再レビューのリクエスト: \($rerequest | join(", "))" else empty end),
-           (if ($mentions | length) > 0 then "未返信のメンション: \($mentions | join(" "))" else empty end),
+           (if ($remarks | length) > 0 then "未返信のコメント・レビュー本文: \($remarks | join(" "))" else empty end),
            (if ($failed | length) > 0 then "CI 失敗: \($failed | join(", "))" else empty end)
          ])}
       | select($all == 1 or (.actions | length) > 0)' <<<"$pr_json"
