@@ -14,6 +14,7 @@ Git ワークフロー自動化、GitHub レビュー管理、CI ログ分析の
 | **reply-review** | 確認済みレビューコメントへの一括返信 | `/reply-review [URL] [@user]` |
 | **github-logs-analyze** | GitHub Actions 失敗ログの解析 | `/github-logs-analyze <job-URL>` |
 | **plan** | Issue/PR からチェックリスト形式の実装計画を生成 | `/plan [issue-URL]` |
+| **my-pr-actions** | 自分の open PR のうち対応が必要なもの（未返信コメント・コンフリクト・変更要求・CI 失敗）を一覧化。単一リポではそのリポ、マルチリポの親ディレクトリでは全サブリポが対象 | `/my-pr-actions [--all]` |
 
 ### 特徴
 
@@ -103,7 +104,10 @@ eccube-dev-agents/
 │       ├── validate-review/SKILL.md
 │       ├── reply-review/SKILL.md
 │       ├── github-logs-analyze/SKILL.md
-│       └── plan/SKILL.md
+│       ├── plan/SKILL.md
+│       └── my-pr-actions/
+│           ├── SKILL.md
+│           └── scripts/check.sh
 ├── CLAUDE.md
 └── README.md
 ```

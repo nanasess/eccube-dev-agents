@@ -21,6 +21,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 6. **reply-review** - 確認済み GitHub レビューコメントへの一括返信
 7. **github-logs-analyze** - GitHub Actions 失敗ログの解析
 8. **plan** - Issue/PR からチェックリスト形式の実装計画を生成
+9. **my-pr-actions** - 自分が author の open PR のうち、自分のアクションが必要なもの（未返信のスレッド・メンション、コンフリクト、変更要求、CI 失敗）を一覧化。git リポジトリ内ではそのリポジトリ、マルチリポの親ディレクトリ（git-worktree-manager の `.worktrees/<task>` を含む）では直下の全リポジトリが対象。判定は同梱の `scripts/check.sh`（Skill 内にスクリプトを置く唯一の例）
 
 ### レビュー系 Skill の設計原則
 
